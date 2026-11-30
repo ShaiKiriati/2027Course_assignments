@@ -30,6 +30,9 @@
   #stage { position:relative; display:inline-block; max-width:100%; line-height:0; }
   #photo { display:block; max-width:100%; max-height:70vh; border-radius:6px; }
   #outline { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  #imageViewport { max-width:100%; max-height:68vh; overflow:auto; }
+  #stage { transform-origin:top left; }
+  #zoomLevel { min-width:4em; text-align:center; }
   #labels { list-style:none; padding:0; margin:14px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:8px; }
   #labels li { min-width:0; }
   .label-button { width:100%; display:flex; align-items:center; gap:9px; text-align:left; border-left:6px solid var(--label-color); }
@@ -49,7 +52,7 @@
 <body>
 <header>
   <h1>CLIP Label Training</h1>
-  <div class="note">Review CLIP's rejected or uncertain labels. Click a label to correct it and save it into its source group.</div>
+  <div class="note">Review every sampled CLIP label, including confirmed labels. Correct false identifications or save correct labels as visual examples.</div>
 </header>
 <div id="toast" hidden></div>
 <dialog id="editDialog">
@@ -57,10 +60,11 @@
     <h2>Correct label</h2>
     <label>Corrected name <input id="editWord" type="text" maxlength="80" required></label>
     <label>Group to update <select id="editGroup"></select></label>
-    <p class="note">The corrected name will be saved in this group's word list.</p>
+    <p class="note">Save the word to the selected group, or mark this crop as a correct visual example for future runs.</p>
     <div class="row">
       <button value="cancel">Cancel</button>
-      <button id="saveEdit" type="button" class="primary">Save correction</button>
+      <button id="saveEdit" type="button">Save word</button>
+      <button id="saveExample" type="button" class="primary">Mark correct &amp; learn example</button>
     </div>
   </form>
 </dialog>
@@ -80,9 +84,9 @@
       <label id="autoTopLabel">Groups to add <input id="autoTop" type="number" min="1" max="6" value="3"></label>
       <div id="groupBoxes"></div>
     </div>
-    <p class="note">Training reviews the rejected or uncertain labels among the same 5–20 sampled segments used by the game. Accepted labels are not shown.</p>
+    <p class="note">Training reviews every label among the same 5-20 sampled segments used by the game, including labels CLIP confirmed.</p>
     <div class="row">
-      <button id="start" class="primary" disabled>Find labels to review</button>
+      <button id="start" class="primary" disabled>Review sampled labels</button>
       <span id="deviceNote" class="note">Loading model information…</span>
     </div>
     <p id="error" hidden></p>
@@ -101,9 +105,17 @@
         <h2 id="reviewTitle" style="flex:1">Labels to review</h2>
         <button id="another">Train another photo</button>
       </div>
-      <p class="note">Each outline uses the same color as its label. Click a label, enter the correction, and save it to the source group's word list.</p>
-      <p id="empty" hidden>No rejected or uncertain labels in this sample. Try another photo or group selection.</p>
-      <div id="stage"><img id="photo" alt="Photo with segments to review"><img id="outline" alt=""></div>
+      <p class="note">Each outline uses the same color as its label. Edit a false identification and save the corrected word to a category, or mark a correct label as a visual example for future runs. Confirmed crops stay on this computer.</p>
+      <p id="empty" hidden>No labels were produced for this sample. Try another photo or group selection.</p>
+      <div class="row" aria-label="Image zoom controls">
+        <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">-</button>
+        <span id="zoomLevel" class="note" aria-live="polite">100%</span>
+        <button id="zoomIn" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+        <button id="zoomReset" type="button">Reset zoom</button>
+      </div>
+      <div id="imageViewport">
+        <div id="stage"><img id="photo" alt="Photo with segments to review"><img id="outline" alt=""></div>
+      </div>
       <ol id="labels"></ol>
     </div>
   </section>
@@ -111,6 +123,8 @@
 <script>
 const $ = id => document.getElementById(id);
 let info = null, game = null, activeJob = null, pendingItem = null, previousErrorId = 0, toastTimer = null;
+let imageZoom = 1;
+const MIN_IMAGE_ZOOM = 1, MAX_IMAGE_ZOOM = 3, IMAGE_ZOOM_STEP = 0.25;
 async function api(url, opts) {
   const response = await fetch(url, opts);
   let data = {};
@@ -203,6 +217,8 @@ async function loadReview() {
   game = await api("/api/training");
   $("photo").src = "/api/image?g=" + game.game_id;
   $("outline").src = "/api/training/outline/" + game.game_id + ".png";
+  setImageZoom(1);
+  $("imageViewport").scrollTo(0, 0);
   $("reviewTitle").textContent = `${game.items.length} label${game.items.length === 1 ? "" : "s"} to review`;
   $("empty").hidden = game.items.length !== 0;
   const list = $("labels"); list.replaceChildren();
@@ -219,6 +235,11 @@ async function loadReview() {
       const saved = document.createElement("span"); saved.className = "saved"; saved.textContent = "saved";
       button.appendChild(saved);
     }
+    if (item.example_saved) {
+      const savedExample = document.createElement("span");
+      savedExample.className = "saved"; savedExample.textContent = "example saved";
+      button.appendChild(savedExample);
+    }
     button.addEventListener("click", () => editLabel(item));
     li.appendChild(button); list.appendChild(li);
   }
@@ -228,40 +249,69 @@ function editLabel(item) {
   pendingItem = item;
   $("editWord").value = item.label;
   const group = $("editGroup"); group.replaceChildren();
-  for (const name of item.source_groups) {
+  for (const name of info.groups) {
     const option = document.createElement("option"); option.value = name; option.textContent = name;
     group.appendChild(option);
   }
+  if (item.source_groups.length) group.value = item.source_groups[0];
   $("editDialog").showModal();
   $("editWord").focus();
 }
-async function saveLabel() {
+async function saveLabel(rememberExample) {
   const item = pendingItem;
   if (!item) return;
   const word = $("editWord").value, group = $("editGroup").value;
   $("saveEdit").disabled = true;
+  $("saveExample").disabled = true;
   try {
     const result = await api("/api/training/learn", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ game_id: game.game_id, index: item.index, word, group })
+      body: JSON.stringify({
+        game_id: game.game_id, index: item.index, word, group,
+        remember_example: rememberExample
+      })
     });
     item.label = result.word; item.saved = true;
     $("editDialog").close();
     await loadReview();
-    showToast(result.added ? `"${result.word}" added to the ${result.group} group.` :
-      `"${result.word}" was already in the ${result.group} group.`);
+    if (rememberExample) {
+      showToast(result.example_added
+        ? `"${result.word}" saved to ${result.group} with a visual example.`
+        : `The visual example for "${result.word}" was already saved.`);
+    } else {
+      showToast(result.added ? `"${result.word}" added to the ${result.group} group.` :
+        `"${result.word}" was already in the ${result.group} group.`);
+    }
   } catch (error) { showToast(error.message); }
-  finally { $("saveEdit").disabled = false; }
+  finally {
+    $("saveEdit").disabled = false;
+    $("saveExample").disabled = false;
+  }
+}
+function setImageZoom(value) {
+  imageZoom = Math.max(MIN_IMAGE_ZOOM, Math.min(MAX_IMAGE_ZOOM, value));
+  $("stage").style.transform = "scale(" + imageZoom + ")";
+  $("zoomLevel").textContent = Math.round(imageZoom * 100) + "%";
+  $("zoomOut").disabled = imageZoom <= MIN_IMAGE_ZOOM;
+  $("zoomIn").disabled = imageZoom >= MAX_IMAGE_ZOOM;
 }
 async function cancelTraining() {
   try { await api("/api/cancel", { method: "POST" }); } catch (error) { showToast(error.message); }
 }
 $("start").addEventListener("click", startTraining);
 $("cancel").addEventListener("click", cancelTraining);
-$("saveEdit").addEventListener("click", saveLabel);
+$("saveEdit").addEventListener("click", () => saveLabel(false));
+$("saveExample").addEventListener("click", () => saveLabel(true));
+$("zoomIn").addEventListener("click", () => setImageZoom(imageZoom + IMAGE_ZOOM_STEP));
+$("zoomOut").addEventListener("click", () => setImageZoom(imageZoom - IMAGE_ZOOM_STEP));
+$("zoomReset").addEventListener("click", () => {
+  setImageZoom(1);
+  $("imageViewport").scrollTo(0, 0);
+});
 $("editDialog").addEventListener("close", () => { pendingItem = null; });
 $("another").addEventListener("click", () => {
   $("review").hidden = true; $("setup").hidden = false; $("photoFile").value = "";
+  $("start").disabled = false;
 });
 document.querySelectorAll('input[name="groupMode"]').forEach(input => input.addEventListener("change", updateGroupControls));
 updateGroupControls();

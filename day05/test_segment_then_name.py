@@ -15,6 +15,7 @@ import json
 import numpy as np
 import pytest
 from PIL import Image
+from transformers.modeling_outputs import BaseModelOutputWithPooling
 
 import segment_then_name as sut
 
@@ -646,6 +647,107 @@ def test_grouped_concepts_keep_source_groups_and_save_corrections(tmp_path, monk
         sut.base.save_concept_word("unknown", "new label")
 
 
+def test_clip_training_examples_persist_and_deduplicate(tmp_path, monkeypatch):
+    examples_dir = tmp_path / "examples"
+    monkeypatch.setattr(sut, "CLIP_TRAINING_EXAMPLES_DIR", examples_dir)
+    monkeypatch.setattr(sut, "CLIP_TRAINING_EXAMPLES_FILE", examples_dir / "examples.json")
+    crop = Image.new("RGB", (8, 8), "blue")
+
+    assert sut.clip_training_examples_key() is None
+    assert sut.save_clip_training_example(crop, "blue cup", "general") is True
+    examples_key = sut.clip_training_examples_key()
+    assert examples_key
+    assert sut.save_clip_training_example(crop, "blue cup", "general") is False
+    assert sut.clip_training_examples_key() == examples_key
+
+    examples = sut.load_clip_training_examples()
+    assert len(examples) == 1
+    assert examples[0]["label"] == "blue cup"
+    assert examples[0]["group"] == "general"
+    assert examples[0]["image"].size == (8, 8)
+
+
+def test_projected_image_features_supports_transformers_v5_output():
+    features = sut.torch.tensor([[0.2, 0.8]])
+    output = BaseModelOutputWithPooling(
+        last_hidden_state=sut.torch.zeros((1, 2, 2)),
+        pooler_output=features,
+    )
+
+    assert sut.torch.equal(sut._projected_image_features(output), features)
+    assert sut.torch.equal(sut._projected_image_features(features), features)
+    assert sut.torch.equal(
+        sut._projected_image_features((output.last_hidden_state, features)),
+        features,
+    )
+
+
+def test_clip_namer_detaches_training_example_features_before_numpy(monkeypatch):
+    class Inputs(dict):
+        def to(self, device):
+            return self
+
+    class FakeModel:
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+
+        def get_image_features(self, pixel_values):
+            return sut.torch.tensor([[1.0, 0.0]], requires_grad=True)
+
+    class FakeProcessor:
+        def __call__(self, **kwargs):
+            return Inputs(pixel_values=sut.torch.zeros((1, 3, 2, 2)))
+
+    monkeypatch.setattr(sut, "CLIPModel", SimpleNamespace(
+        from_pretrained=lambda model_id: FakeModel(),
+    ))
+    monkeypatch.setattr(sut, "CLIPProcessor", SimpleNamespace(
+        from_pretrained=lambda model_id: FakeProcessor(),
+    ))
+    monkeypatch.setattr(sut, "load_clip_training_examples", lambda: [
+        {"image": Image.new("RGB", (2, 2)), "label": "cup", "group": "general"},
+    ])
+
+    namer = sut.ClipNamer("fake-clip", ["cup"], "cpu", 0.5, training_mode=True)
+
+    assert np.array_equal(namer.training_example_features, [[1.0, 0.0]])
+
+
+def test_clip_example_match_requires_active_group_and_strong_match():
+    namer = object.__new__(sut.ClipNamer)
+    namer.device = "cpu"
+    namer.training_examples = [
+        {"label": "cup", "group": "general"},
+        {"label": "bowl", "group": "general"},
+    ]
+    namer.training_example_features = np.array([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32)
+    namer.vocab_groups = [["general"]]
+
+    class Inputs(dict):
+        def to(self, device):
+            return self
+
+    class FakeProcessor:
+        def __call__(self, **kwargs):
+            return Inputs(pixel_values=sut.torch.tensor([[1.0, 0.0]]))
+
+    class FakeModel:
+        def get_image_features(self, pixel_values):
+            return pixel_values
+
+    namer.processor = FakeProcessor()
+    namer.model = FakeModel()
+
+    match = namer._match_training_examples([Image.new("RGB", (2, 2))])
+    assert match[0] == ("cup", "general", pytest.approx(1.0))
+
+    namer.vocab_groups = [["bedroom"]]
+    assert namer._match_training_examples([Image.new("RGB", (2, 2))]) == [None]
+
+
 @pytest.mark.parametrize("training_mode", [False, True])
 def test_prepare_uses_group_file_words_in_clip_vocabulary(tmp_path, monkeypatch, training_mode):
     expected_training_mode = training_mode
@@ -697,6 +799,7 @@ def test_prepare_uses_group_file_words_in_clip_vocabulary(tmp_path, monkeypatch,
         assert [(item.name, status, groups) for item, status, groups in extras["training_items"]] == [
             ("brass key", "no", ["general"]),
             ("cup", "unclear", ["general"]),
+            ("cup", "yes", ["general"]),
         ]
     else:
         assert "training_items" not in extras

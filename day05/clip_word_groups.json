@@ -123,7 +123,23 @@
     "candle",
     "mountain",
     "rock",
-    "cloud"
+    "cloud",
+    "TV screen",
+    "ceiling",
+    "skull",
+    "cardboard box",
+    "wall",
+    "wood",
+    "drawer",
+    "window blinds",
+    "air conditioner",
+    "deck",
+    "flower pot",
+    "floor",
+    "tablecloth",
+    "scarf",
+    "fireplace",
+    "cups"
   ],
   "closet": [
     "hanger",
@@ -229,7 +245,8 @@
     "mayonnaise jar",
     "ice tray",
     "freezer drawer",
-    "pie"
+    "pie",
+    "liquer bottle"
   ],
   "dishwasher": [
     "dishwasher rack",
@@ -305,7 +322,10 @@
     "storage jar",
     "paper bag",
     "plastic bag",
-    "shopping bag"
+    "shopping bag",
+    "lazy susan",
+    "garlic",
+    "jar"
   ],
   "suitcase": [
     "suitcase",
@@ -383,7 +403,8 @@
     "whiteboard",
     "desk fan",
     "headset",
-    "stylus"
+    "stylus",
+    "marker box"
   ],
   "toys": [
     "toy car",
@@ -469,7 +490,8 @@
     "game spinner",
     "game pawn",
     "score pad",
-    "bingo card"
+    "bingo card",
+    "boardgame box"
   ],
   "bathroom": [
     "toilet paper",
@@ -518,7 +540,11 @@
     "curling iron",
     "hand sanitizer",
     "bubble bath",
-    "air freshener"
+    "air freshener",
+    "ceiling",
+    "sink",
+    "bath",
+    "wall"
   ],
   "bedroom": [
     "mattress",
@@ -559,6 +585,8 @@
     "stuffed animal",
     "armchair",
     "jewelry box",
-    "rug"
+    "rug",
+    "mirror",
+    "table"
   ]
 }

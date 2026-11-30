@@ -1,0 +1,28 @@
+--- New run: Wed 11/25/2026 12:27:24.97 ---
+CLIP Label Training is running at http://127.0.0.1:5001/
+Use the Quit button on the page (or Ctrl+C here) to stop.
+ * Serving Flask app 'hidden_objects_web'
+ * Debug mode: off
+^C--- New run: Wed 11/25/2026 12:39:12.90 ---
+CLIP Label Training is running at http://127.0.0.1:5001/
+Use the Quit button on the page (or Ctrl+C here) to stop.
+ * Serving Flask app 'hidden_objects_web'
+ * Debug mode: off
+^C--- New run: Wed 11/25/2026 12:45:06.35 ---
+CLIP Label Training is running at http://127.0.0.1:5001/
+Use the Quit button on the page (or Ctrl+C here) to stop.
+ * Serving Flask app 'hidden_objects_web'
+ * Debug mode: off
+^C--- New run: Mon 11/30/2026  9:12:09.77 ---
+CLIP Label Training is running at http://127.0.0.1:5001/
+Use the Quit button on the page (or Ctrl+C here) to stop.
+ * Serving Flask app 'hidden_objects_web'
+ * Debug mode: off
+[transformers] `memory_attention_rope_theta` is deprecated and will be removed in v5.0. Use `rope_parameters['rope_theta']` instead.
+^C--- New run: Mon 11/30/2026  9:20:49.44 ---
+CLIP Label Training is running at http://127.0.0.1:5001/
+Use the Quit button on the page (or Ctrl+C here) to stop.
+ * Serving Flask app 'hidden_objects_web'
+ * Debug mode: off
+[transformers] `memory_attention_rope_theta` is deprecated and will be removed in v5.0. Use `rope_parameters['rope_theta']` instead.
+^C

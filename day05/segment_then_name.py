@@ -27,8 +27,10 @@ Run:
 """
 import argparse
 import hashlib
+import io
 import json
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -67,6 +69,11 @@ CLIP_VERIFY_PROMPTS = (
     "a photo of background, a texture, or a shadow",
     "a blurry or ambiguous photo where the object cannot be identified",
 )
+CLIP_TRAINING_EXAMPLES_DIR = Path.home() / ".cache" / "sam3_hidden_objects" / "clip_training_examples"
+CLIP_TRAINING_EXAMPLES_FILE = CLIP_TRAINING_EXAMPLES_DIR / "examples.json"
+CLIP_TRAINING_EXAMPLES_LOCK = threading.Lock()
+CLIP_TRAINING_EXAMPLE_SIMILARITY = 0.94
+CLIP_TRAINING_EXAMPLE_MARGIN = 0.03
 CROP_PADDING = 0.05     # fraction of the segment bounding box to include around the mask
 VLM_CROP_SIZE = 512     # images shown to the VLM at this size
 CACHE_VERSION = 1
@@ -156,6 +163,69 @@ def highlight_segment(image_arr, mask):
     tint = np.array([255, 128, 0], dtype=np.float32)
     highlighted[mask] = (highlighted[mask].astype(np.float32) * 0.4 + tint * 0.6).astype(np.uint8)
     return Image.fromarray(highlighted)
+
+
+def load_clip_training_examples():
+    """Load locally confirmed image crops used as positive CLIP examples."""
+    if not CLIP_TRAINING_EXAMPLES_FILE.exists():
+        return []
+    records = json.loads(CLIP_TRAINING_EXAMPLES_FILE.read_text(encoding="utf-8"))
+    if not isinstance(records, list):
+        raise ValueError(f"Invalid CLIP training examples file: {CLIP_TRAINING_EXAMPLES_FILE}")
+    examples = []
+    for record in records:
+        if not isinstance(record, dict) or not all(
+                isinstance(record.get(key), str) for key in ("file", "label", "group")):
+            raise ValueError(f"Invalid entry in CLIP training examples file: {CLIP_TRAINING_EXAMPLES_FILE}")
+        filename = record["file"]
+        if Path(filename).name != filename:
+            raise ValueError(f"Invalid image path in CLIP training examples file: {filename}")
+        image_path = CLIP_TRAINING_EXAMPLES_DIR / filename
+        with Image.open(image_path) as image:
+            examples.append({
+                "image": image.convert("RGB"),
+                "label": record["label"],
+                "group": record["group"],
+            })
+    return examples
+
+
+def clip_training_examples_key():
+    """Return a cache-key component that changes whenever confirmed examples change."""
+    if not CLIP_TRAINING_EXAMPLES_FILE.exists():
+        return None
+    return hashlib.sha256(CLIP_TRAINING_EXAMPLES_FILE.read_bytes()).hexdigest()
+
+
+def save_clip_training_example(crop, label, group):
+    """Persist a confirmed crop and its label locally for future visual matching."""
+    buffer = io.BytesIO()
+    crop.save(buffer, format="PNG")
+    image_bytes = buffer.getvalue()
+    key = hashlib.sha256(image_bytes + b"\0" + label.encode("utf-8")
+                         + b"\0" + group.encode("utf-8")).hexdigest()
+
+    with CLIP_TRAINING_EXAMPLES_LOCK:
+        CLIP_TRAINING_EXAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+        records = []
+        if CLIP_TRAINING_EXAMPLES_FILE.exists():
+            records = json.loads(CLIP_TRAINING_EXAMPLES_FILE.read_text(encoding="utf-8"))
+            if not isinstance(records, list):
+                raise ValueError(f"Invalid CLIP training examples file: {CLIP_TRAINING_EXAMPLES_FILE}")
+        if any(record.get("key") == key for record in records if isinstance(record, dict)):
+            return False
+
+        filename = f"{key}.png"
+        image_path = CLIP_TRAINING_EXAMPLES_DIR / filename
+        image_temp = image_path.with_suffix(".tmp")
+        image_temp.write_bytes(image_bytes)
+        image_temp.replace(image_path)
+        records.append({"key": key, "file": filename, "label": label, "group": group})
+        manifest_temp = CLIP_TRAINING_EXAMPLES_FILE.with_suffix(".tmp")
+        manifest_temp.write_text(json.dumps(records, indent=2, ensure_ascii=False) + "\n",
+                                 encoding="utf-8")
+        manifest_temp.replace(CLIP_TRAINING_EXAMPLES_FILE)
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -259,6 +329,23 @@ class VlmNamer:
         return names
 
 
+def _projected_image_features(output):
+    """Extract CLIP's projected image features across Transformers return types."""
+    if isinstance(output, torch.Tensor):
+        return output
+    if isinstance(output, tuple):
+        if len(output) > 1 and isinstance(output[1], torch.Tensor):
+            return output[1]
+    else:
+        features = getattr(output, "pooler_output", None)
+        if isinstance(features, torch.Tensor):
+            return features
+    raise TypeError(
+        "CLIP get_image_features returned an unsupported value: "
+        f"{type(output).__name__}"
+    )
+
+
 class ClipNamer:
     """CLIP names segments, verifies with scene context, and recovers across all groups."""
 
@@ -277,6 +364,58 @@ class ClipNamer:
         self.model = CLIPModel.from_pretrained(clip_name).to(device).eval()
         self.processor = CLIPProcessor.from_pretrained(clip_name)
         self.prompts = [f"a photo of a {w}" for w in vocab + REJECT_LABELS]
+        self.training_examples = load_clip_training_examples()
+        self.training_example_features = None
+        if self.training_examples:
+            example_features = []
+            for start in range(0, len(self.training_examples), 16):
+                example_images = [example["image"] for example in self.training_examples[start:start + 16]]
+                inputs = self.processor(images=example_images, return_tensors="pt").to(self.device)
+                features = _projected_image_features(
+                    self.model.get_image_features(pixel_values=inputs["pixel_values"])
+                )
+                features = torch.nn.functional.normalize(features.float(), dim=-1)
+                example_features.append(features.detach().cpu().numpy())
+            self.training_example_features = np.concatenate(example_features, axis=0)
+
+    @torch.no_grad()
+    def _match_training_examples(self, crops):
+        if getattr(self, "training_example_features", None) is None:
+            return [None] * len(crops)
+        active_groups = {group for groups in self.vocab_groups for group in groups}
+        active_examples = [
+            index for index, example in enumerate(self.training_examples)
+            if example["group"] in active_groups
+        ]
+        if not active_examples:
+            return [None] * len(crops)
+        inputs = self.processor(images=crops, return_tensors="pt").to(self.device)
+        features = _projected_image_features(
+            self.model.get_image_features(pixel_values=inputs["pixel_values"])
+        )
+        features = torch.nn.functional.normalize(features.float(), dim=-1).cpu().numpy()
+        similarities = features @ self.training_example_features.T
+
+        matches = []
+        for row in similarities:
+            label_scores = {}
+            label_example_indices = {}
+            for index in active_examples:
+                label = self.training_examples[index]["label"]
+                score = float(row[index])
+                if score > label_scores.get(label, -1.0):
+                    label_scores[label] = score
+                    label_example_indices[label] = index
+            ranked = sorted(label_scores.items(), key=lambda item: item[1], reverse=True)
+            best_label, best_score = ranked[0]
+            next_score = ranked[1][1] if len(ranked) > 1 else -1.0
+            if (best_score >= CLIP_TRAINING_EXAMPLE_SIMILARITY
+                    and best_score - next_score >= CLIP_TRAINING_EXAMPLE_MARGIN):
+                example = self.training_examples[label_example_indices[best_label]]
+                matches.append((best_label, example["group"], best_score))
+            else:
+                matches.append(None)
+        return matches
 
     @torch.no_grad()
     def assess_name(self, crop, name, context_image=None):
@@ -341,6 +480,9 @@ class ClipNamer:
         self.last_verdicts = []
         self.last_sources = []
         total = len(crops)
+        if stop_event is not None and stop_event.is_set():
+            raise Cancelled()
+        example_matches = self._match_training_examples(crops)
         for start in range(0, len(crops), 8):
             if stop_event is not None and stop_event.is_set():
                 raise Cancelled()
@@ -352,29 +494,36 @@ class ClipNamer:
             for offset, (crop, crop_row) in enumerate(zip(batch, logits)):
                 if stop_event is not None and stop_event.is_set():
                     raise Cancelled()
+                example_match = example_matches[start + offset]
                 initial = softmax(crop_row)
                 candidate_index = int(initial.argmax())
                 initial_confident = (candidate_index < len(self.vocab)
                                      and initial[candidate_index] >= self.min_conf)
                 candidate = self.vocab[candidate_index] if initial_confident else ""
                 training_mode = getattr(self, "training_mode", False)
-                if training_mode and not candidate and self.vocab:
-                    candidate_index = int(initial[:len(self.vocab)].argmax())
-                    candidate = self.vocab[candidate_index]
-                vocab_groups = getattr(self, "vocab_groups", [])
-                source_groups = (list(vocab_groups[candidate_index])
-                                 if candidate and candidate_index < len(vocab_groups) else [])
-                if candidate:
-                    verdict, confidence = self.assess_name(
-                        crop, candidate,
-                        None if context_batch is None else context_batch[offset],
-                    )
-                    if training_mode and not initial_confident:
-                        verdict = "unclear"
-                    print(f"  CLIP verification: {candidate!r} {verdict} ({confidence:.2f})")
+                if example_match is not None:
+                    candidate, matched_group, similarity = example_match
+                    verdict = "yes"
+                    source_groups = [matched_group]
+                    print(f"  Confirmed visual example: {candidate!r} ({similarity:.3f})")
                 else:
-                    verdict = "unclear" if training_mode else "no"
-                    print("  CLIP verification: no clear initial label")
+                    vocab_groups = getattr(self, "vocab_groups", [])
+                    if training_mode and not candidate and self.vocab:
+                        candidate_index = int(initial[:len(self.vocab)].argmax())
+                        candidate = self.vocab[candidate_index]
+                    source_groups = (list(vocab_groups[candidate_index])
+                                     if candidate and candidate_index < len(vocab_groups) else [])
+                    if candidate:
+                        verdict, confidence = self.assess_name(
+                            crop, candidate,
+                            None if context_batch is None else context_batch[offset],
+                        )
+                        if training_mode and not initial_confident:
+                            verdict = "unclear"
+                        print(f"  CLIP verification: {candidate!r} {verdict} ({confidence:.2f})")
+                    else:
+                        verdict = "unclear" if training_mode else "no"
+                        print("  CLIP verification: no clear initial label")
                 self.last_verdicts.append(verdict)
                 self.last_sources.append(source_groups)
                 if training_mode:
@@ -626,6 +775,7 @@ def prepare(path, args, stop_event=None):
         namer_id = sha({
             "namer": "clip", "model": args.clip_model, "vocab": vocab,
             "fallback_vocab": fallback_vocab, "conf": args.min_confidence,
+            "training_examples": clip_training_examples_key(),
             "verification_version": CLIP_VERIFICATION_VERSION,
             "context_weight": CLIP_CONTEXT_WEIGHT,
             "training_mode": training_mode,
@@ -678,7 +828,6 @@ def prepare(path, args, stop_event=None):
     if training_mode:
         extras["training_items"] = [
             (inst, training_statuses[id(inst)], training_sources[id(inst)]) for inst in first_game
-            if training_statuses.get(id(inst)) in ("no", "unclear")
         ]
     return image, instances, extras
 

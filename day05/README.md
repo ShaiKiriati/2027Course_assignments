@@ -96,7 +96,7 @@ It lists what is installed, whether a GPU is found, whether you are logged in, a
 
 **Windows:** double-click `play_hidden_objects_web.bat`. The game opens in your browser without leaving a terminal window open. If the launcher cannot find the conda environment, it tells you what to edit.
 
-To use the developer-oriented CLIP label trainer instead, double-click `train_clip_labels_web.bat`. It opens at http://127.0.0.1:5001, separately from the normal game. The trainer shows only rejected or uncertain labels from the sampled segments. Corrections are saved directly into the source group in `clip_word_groups.json`, alongside the original words, so they are available to future training and normal CLIP runs. If a proposed label occurs in multiple selected groups, choose which group's list to update.
+To use the developer-oriented CLIP label trainer instead, double-click `train_clip_labels_web.bat`. It opens at http://127.0.0.1:5001, separately from the normal game. The trainer shows every label from the sampled segments, including labels CLIP confirmed, with zoom controls for inspection. Save a corrected word to any category in `clip_word_groups.json`; choose **Mark correct & learn example** to also keep the masked crop and category locally as a positive visual example. Future CLIP runs use only very close visual matches to these examples as positive evidence when their category is included; this is not model fine-tuning. The saved crops stay under `~/.cache/sam3_hidden_objects/clip_training_examples`.
 
 **Any system:**
 ```

@@ -59,6 +59,7 @@ TRAINING_COLORS = CHEAT_COLORS + [
     (128, 0, 0), (0, 0, 128), (128, 128, 0), (0, 128, 128),
     (128, 0, 128), (0, 90, 160), (120, 70, 20), (70, 110, 20),
 ]
+TRAINING_OUTLINE_THICKNESS = 3
 
 
 # --------------------------------------------------------------------------
@@ -227,6 +228,7 @@ class Session:
         self.training_mode = False
         self.training_items = []
         self.training_saved = set()
+        self.training_examples_saved = set()
         self.game_id = 0
         self.png_cache = {}
 
@@ -296,7 +298,7 @@ class Session:
         self.start_job("find", job)
 
     def find_training_items(self, module, path, args):
-        """Prepare CLIP labels and retain only rejected/uncertain items for review."""
+        """Prepare CLIP labels and retain every sampled item for review."""
         def job():
             image, instances, extras = module.prepare(path, args, self.stop_event)
             items = extras.get("training_items", [])
@@ -306,6 +308,7 @@ class Session:
                 self.training_mode = True
                 self.training_items = list(items)
                 self.training_saved = set()
+                self.training_examples_saved = set()
                 self.chosen = [inst for inst, _status, _groups in items]
                 self.labels = [inst.name for inst in self.chosen]
                 self.areas = [int(inst.mask.sum()) for inst in self.chosen]
@@ -350,6 +353,7 @@ class Session:
         self.training_mode = False
         self.training_items = []
         self.training_saved = set()
+        self.training_examples_saved = set()
         self.chosen = list(chosen)
         self.labels = self.modules["list"].unique_labels(self.chosen) if self.chosen else []
         self.areas = [int(i.mask.sum()) for i in self.chosen]
@@ -435,6 +439,7 @@ class Session:
                         "source_groups": list(source_groups),
                         "color": "#{:02x}{:02x}{:02x}".format(*TRAINING_COLORS[index % len(TRAINING_COLORS)]),
                         "saved": index in self.training_saved,
+                        "example_saved": index in self.training_examples_saved,
                     }
                     for index, (instance, status, source_groups) in enumerate(self.training_items)
                 ],
@@ -450,15 +455,18 @@ class Session:
                 rgba = np.zeros((h, w, 4), dtype=np.uint8)
                 for index, (instance, _status, _source_groups) in enumerate(self.training_items):
                     mask = instance.mask
-                    padded = np.pad(mask, 1, constant_values=False)
-                    interior = (mask & padded[:-2, 1:-1] & padded[2:, 1:-1]
-                                & padded[1:-1, :-2] & padded[1:-1, 2:])
-                    outline = mask & ~interior
+                    eroded = mask.copy()
+                    for _ in range(TRAINING_OUTLINE_THICKNESS):
+                        padded = np.pad(eroded, 1, constant_values=False)
+                        eroded = (padded[1:-1, 1:-1] & padded[:-2, 1:-1]
+                                  & padded[2:, 1:-1] & padded[1:-1, :-2]
+                                  & padded[1:-1, 2:])
+                    outline = mask & ~eroded
                     rgba[outline] = (*TRAINING_COLORS[index % len(TRAINING_COLORS)], 255)
                 self.png_cache[key] = png_bytes(rgba)
             return self.png_cache[key]
 
-    def save_training_word(self, game_id, index, word, group):
+    def save_training_word(self, game_id, index, word, group, remember_example=False):
         with self.lock:
             if not self.training_mode or game_id != self.game_id:
                 raise Stale("This training review has changed. Reload the page.")
@@ -466,13 +474,27 @@ class Session:
                 raise Stale("This training label no longer exists.")
             if self.modules is None:
                 raise Stale("The CLIP model module is not loaded.")
-            instance, _status, source_groups = self.training_items[index]
-            if not isinstance(group, str) or group not in source_groups:
-                raise ValueError("Choose one of the source groups for this label.")
+            instance, _status, _source_groups = self.training_items[index]
+            if not isinstance(group, str) or group not in self.modules["list"].CONCEPT_GROUPS:
+                raise ValueError("Choose a valid word group.")
             normalized, added = self.modules["list"].save_concept_word(group, word)
+            example_added = False
+            if remember_example:
+                if self.image is None:
+                    raise Stale("The training photo is no longer available.")
+                image_arr = np.asarray(self.image)
+                crop = self.modules["free"].crop_segment(image_arr, instance.mask)
+                example_added = self.modules["free"].save_clip_training_example(
+                    crop, normalized, group,
+                )
+                self.training_examples_saved.add(index)
             instance.name = normalized
+            self.training_items[index] = (
+                instance, _status, [group],
+            )
             self.training_saved.add(index)
-            return {"word": normalized, "group": group, "added": added, "index": index}
+            return {"word": normalized, "group": group, "added": added, "index": index,
+                    "example_added": example_added}
 
     def photo_jpeg(self):
         with self.lock:
@@ -632,14 +654,17 @@ def api_training_learn():
         )
     except (KeyError, TypeError, ValueError):
         return jsonify(error="Provide a training game, label index, corrected word, and group."), 400
+    remember_example = body.get("remember_example", False)
+    if not isinstance(remember_example, bool):
+        return jsonify(error="remember_example must be true or false."), 400
     try:
-        result = SESSION.save_training_word(game_id, index, word, group)
+        result = SESSION.save_training_word(game_id, index, word, group, remember_example)
     except Stale as e:
         return jsonify(error=str(e)), 409
     except ValueError as e:
         return jsonify(error=str(e)), 400
     except (OSError, RuntimeError) as e:
-        return jsonify(error=f"Could not update the CLIP word groups: {e}"), 500
+        return jsonify(error=f"Could not save the CLIP training feedback: {e}"), 500
     return jsonify(result)
 
 
