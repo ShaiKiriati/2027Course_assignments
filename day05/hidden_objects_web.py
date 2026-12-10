@@ -466,6 +466,29 @@ class Session:
                 self.png_cache[key] = png_bytes(rgba)
             return self.png_cache[key]
 
+    def training_segment_outline_png(self, game_id, index):
+        with self.lock:
+            if not self.training_mode or game_id != self.game_id or self.image is None:
+                return None
+            if not 0 <= index < len(self.training_items):
+                return None
+            key = f"training-outline-{index}"
+            if key not in self.png_cache:
+                instance, _status, _source_groups = self.training_items[index]
+                h, w = self.image.height, self.image.width
+                rgba = np.zeros((h, w, 4), dtype=np.uint8)
+                mask = instance.mask
+                eroded = mask.copy()
+                for _ in range(TRAINING_OUTLINE_THICKNESS):
+                    padded = np.pad(eroded, 1, constant_values=False)
+                    eroded = (padded[1:-1, 1:-1] & padded[:-2, 1:-1]
+                              & padded[2:, 1:-1] & padded[1:-1, :-2]
+                              & padded[1:-1, 2:])
+                outline = mask & ~eroded
+                rgba[outline] = (*TRAINING_COLORS[index % len(TRAINING_COLORS)], 255)
+                self.png_cache[key] = png_bytes(rgba)
+            return self.png_cache[key]
+
     def save_training_word(self, game_id, index, word, group, remember_example=False):
         with self.lock:
             if not self.training_mode or game_id != self.game_id:
@@ -640,6 +663,12 @@ def api_training():
 @app.get("/api/training/outline/<int:game_id>.png")
 def api_training_outline(game_id):
     data = SESSION.training_outline_png(game_id)
+    return Response(data, mimetype="image/png") if data else ("", 404)
+
+
+@app.get("/api/training/outline/<int:game_id>/<int:index>.png")
+def api_training_segment_outline(game_id, index):
+    data = SESSION.training_segment_outline_png(game_id, index)
     return Response(data, mimetype="image/png") if data else ("", 404)
 
 

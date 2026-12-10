@@ -36,10 +36,14 @@
   #labels { list-style:none; padding:0; margin:14px 0 0; display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:8px; }
   #labels li { min-width:0; }
   .label-button { width:100%; display:flex; align-items:center; gap:9px; text-align:left; border-left:6px solid var(--label-color); }
+  .label-button.highlighted { box-shadow:0 0 0 3px var(--label-color); }
   .swatch { width:13px; height:13px; flex:none; border-radius:50%; background:var(--label-color); }
   .label-text { flex:1; overflow-wrap:anywhere; }
   .status { color:var(--muted); font-size:.78rem; text-transform:uppercase; }
   .saved { color:#20823a; font-size:.8rem; }
+  #labelContextMenu { position:fixed; z-index:20; min-width:190px; padding:5px; border:1px solid var(--border); border-radius:8px; background:var(--card); box-shadow:0 8px 24px rgba(0,0,0,.25); }
+  #labelContextMenu button { width:100%; text-align:left; border:0; border-radius:5px; }
+  #labelContextMenu button:hover, #labelContextMenu button:focus { background:var(--bg); }
   #toast { position:fixed; left:50%; top:14px; transform:translateX(-50%); max-width:90vw; padding:10px 16px; border-radius:8px; color:#fff; background:#253044; z-index:5; }
   #editDialog { width:min(440px,90vw); border:1px solid var(--border); border-radius:10px; padding:18px; color:var(--text); background:var(--card); }
   #editDialog::backdrop { background:rgba(0,0,0,.45); }
@@ -55,6 +59,10 @@
   <div class="note">Review every sampled CLIP label, including confirmed labels. Correct false identifications or save correct labels as visual examples.</div>
 </header>
 <div id="toast" hidden></div>
+<div id="labelContextMenu" hidden role="menu" aria-label="Label actions">
+  <button id="highlightSegment" type="button" role="menuitem">Highlight image segment</button>
+  <button id="clearSegmentHighlight" type="button" role="menuitem">Clear highlight</button>
+</div>
 <dialog id="editDialog">
   <form id="editForm" method="dialog">
     <h2>Correct label</h2>
@@ -124,6 +132,7 @@
 const $ = id => document.getElementById(id);
 let info = null, game = null, activeJob = null, pendingItem = null, previousErrorId = 0, toastTimer = null;
 let imageZoom = 1;
+let contextItem = null;
 const MIN_IMAGE_ZOOM = 1, MAX_IMAGE_ZOOM = 3, IMAGE_ZOOM_STEP = 0.25;
 async function api(url, opts) {
   const response = await fetch(url, opts);
@@ -241,6 +250,7 @@ async function loadReview() {
       button.appendChild(savedExample);
     }
     button.addEventListener("click", () => editLabel(item));
+    button.addEventListener("contextmenu", event => openLabelContextMenu(event, item));
     li.appendChild(button); list.appendChild(li);
   }
   $("working").hidden = true; $("review").hidden = false;
@@ -295,6 +305,31 @@ function setImageZoom(value) {
   $("zoomOut").disabled = imageZoom <= MIN_IMAGE_ZOOM;
   $("zoomIn").disabled = imageZoom >= MAX_IMAGE_ZOOM;
 }
+function openLabelContextMenu(event, item) {
+  event.preventDefault();
+  contextItem = item;
+  const menu = $("labelContextMenu");
+  menu.hidden = false;
+  const menuWidth = 220, menuHeight = 82;
+  menu.style.left = Math.min(event.clientX, window.innerWidth - menuWidth) + "px";
+  menu.style.top = Math.min(event.clientY, window.innerHeight - menuHeight) + "px";
+  $("highlightSegment").focus();
+}
+function highlightSegment(item) {
+  if (!item) return;
+  $("outline").src = `/api/training/outline/${game.game_id}/${item.index}.png`;
+  document.querySelectorAll(".label-button").forEach(button => button.classList.remove("highlighted"));
+  const buttons = [...document.querySelectorAll(".label-button")];
+  const position = game.items.indexOf(item);
+  if (buttons[position]) buttons[position].classList.add("highlighted");
+  $("labelContextMenu").hidden = true;
+  showToast(`Highlighted "${item.label}".`);
+}
+function clearSegmentHighlight() {
+  $("outline").src = "/api/training/outline/" + game.game_id + ".png";
+  document.querySelectorAll(".label-button").forEach(button => button.classList.remove("highlighted"));
+  $("labelContextMenu").hidden = true;
+}
 async function cancelTraining() {
   try { await api("/api/cancel", { method: "POST" }); } catch (error) { showToast(error.message); }
 }
@@ -307,6 +342,16 @@ $("zoomOut").addEventListener("click", () => setImageZoom(imageZoom - IMAGE_ZOOM
 $("zoomReset").addEventListener("click", () => {
   setImageZoom(1);
   $("imageViewport").scrollTo(0, 0);
+});
+$("highlightSegment").addEventListener("click", () => highlightSegment(contextItem));
+$("clearSegmentHighlight").addEventListener("click", clearSegmentHighlight);
+document.addEventListener("pointerdown", event => {
+  if (!$("labelContextMenu").hidden && !$("labelContextMenu").contains(event.target)) {
+    $("labelContextMenu").hidden = true;
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") $("labelContextMenu").hidden = true;
 });
 $("editDialog").addEventListener("close", () => { pendingItem = null; });
 $("another").addEventListener("click", () => {

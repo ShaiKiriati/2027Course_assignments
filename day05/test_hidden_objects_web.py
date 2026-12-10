@@ -59,6 +59,8 @@ def test_training_page_serves_dedicated_interface(training_client):
     assert b"Mark correct &amp; learn example" in response.data
     assert b"zoomIn" in response.data
     assert b"zoomOut" in response.data
+    assert b"Highlight image segment" in response.data
+    assert b"contextmenu" in response.data
 
 
 def test_training_review_returns_labels_and_matching_outline(training_client):
@@ -66,6 +68,7 @@ def test_training_review_returns_labels_and_matching_outline(training_client):
 
     review = client.get("/api/training").get_json()
     outline_response = client.get("/api/training/outline/3.png")
+    segment_response = client.get("/api/training/outline/3/0.png")
 
     assert review["items"][0]["label"] == "cup"
     assert review["items"][0]["status"] == "no"
@@ -75,6 +78,9 @@ def test_training_review_returns_labels_and_matching_outline(training_client):
     )
     with Image.open(io.BytesIO(outline_response.data)) as outline:
         assert outline.convert("RGBA").getpixel((2, 2)) == (*web.TRAINING_COLORS[0], 255)
+    assert segment_response.status_code == 200
+    with Image.open(io.BytesIO(segment_response.data)) as segment:
+        assert segment.convert("RGBA").getpixel((2, 2)) == (*web.TRAINING_COLORS[0], 255)
     assert client.get("/api/training/outline/2.png").status_code == 404
 
 

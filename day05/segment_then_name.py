@@ -60,7 +60,7 @@ NMS_IOU = 0.6           # drop near-duplicate segments
 CLIP_MIN_CONF = 0.15    # --namer clip: reject names CLIP is unsure about
 CLIP_CONTEXT_WEIGHT = 0.25
 CLIP_VERIFICATION_VERSION = 1
-CLIP_VERIFY_ACCEPT = 0.70
+CLIP_VERIFY_ACCEPT = 0.80
 CLIP_VERIFY_REJECT = 0.25
 CLIP_VERIFY_PROMPTS = (
     "a photo showing {name}",

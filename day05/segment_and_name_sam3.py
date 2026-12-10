@@ -95,10 +95,13 @@ GROUP_SCENE_PROMPTS = {
                 "a photo of folded clothes and jewelry on a dresser"],
     "refrigerator": ["a photo of the inside of a refrigerator",
                      "a photo of food on refrigerator shelves"],
-    "dishwasher": ["a photo of the inside of a dishwasher",
-                   "a photo of clean dishes and glasses in a dish rack"],
     "pantry": ["a photo of a kitchen pantry",
                "a photo of a shelf with canned food and jars"],
+    "kitchen": ["a photo of a kitchen",
+                "a photo of kitchen appliances and countertops",
+                "a photo of dishes and cookware in a kitchen",
+                "a photo of the inside of a dishwasher",
+                "a photo of clean dishes and glasses in a dish rack"],
     "suitcase": ["a photo of an open suitcase",
                  "a photo of packed luggage with travel items"],
     "desk": ["a photo of an office desk",
@@ -595,8 +598,8 @@ def build_parser():
     p.add_argument(
         "--groups", default="auto",
         help="'auto' (default): CLIP recognises the scene and picks the most relevant groups; "
-             "'all'; or a comma-separated list from general,closet,dresser,refrigerator,dishwasher,"
-             "pantry,suitcase,desk,toys,games,bathroom,bedroom",
+             "'all'; or a comma-separated list from general,closet,dresser,refrigerator,pantry,"
+             "kitchen,suitcase,desk,toys,games,bathroom,bedroom",
     )
     p.add_argument("--auto-top", type=int, default=AUTO_TOP_GROUPS,
                    help="with --groups auto: how many groups to search besides 'general' (more = slower, fewer misses)")
