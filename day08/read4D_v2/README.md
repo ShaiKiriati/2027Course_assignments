@@ -1,6 +1,8 @@
-# Read4D 2.1 | 4D-STEM workspace
+# Read4D 2.3 | 4D-STEM workspace
 
 A CPU-only 4D-STEM viewer with a new Qt desktop interface. The workspace is inspired by NOVENA's side-by-side image/diffraction workflow, not a copy of its software. The existing v1.6 HDF5 reading, detector integration, diffraction averaging and pixel-cleaning functions are retained.
+
+The latest version is in read4D_v2.3
 
 ## Windows setup
 
