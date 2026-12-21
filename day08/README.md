@@ -1,4 +1,4 @@
-### Read4D
+# Read4D
 interactive 4DSTEM reader that can read different formats of 4DSTEM datasets
 
 ## Supported data types
