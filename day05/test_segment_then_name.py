@@ -67,6 +67,25 @@ def test_mask_iou_empty_masks():
     assert sut.mask_iou(empty, empty) == 0.0
 
 
+def test_pick_chosen_retries_until_seven_names(monkeypatch, sample_mask):
+    instances = [make_instance(sample_mask) for _ in range(9)]
+    monkeypatch.setattr(sut.base.random, "randint", lambda low, high: 5)
+    batch_sizes = []
+    processed = 0
+
+    def namer(batch, stop_event=None):
+        nonlocal processed
+        batch_sizes.append(len(batch))
+        for instance in batch:
+            processed += 1
+            instance.name = "" if processed <= 2 else f"object {processed}"
+
+    chosen = sut.base.pick_chosen(instances, namer)
+
+    assert len(chosen) == 7
+    assert batch_sizes == [7, 2]
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [

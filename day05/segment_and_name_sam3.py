@@ -379,16 +379,18 @@ def unique_labels(chosen):
 
 
 def pick_chosen(instances, namer=None, stop_event=None):
-    """Pick 5-20 objects at random (fewer if the image doesn't have that many).
+    """Pick objects at random (fewer if the image doesn't have that many).
 
     With a `namer`, the instances are unnamed segments (name None): only the picked
-    ones get named, and any the namer rejects (name "") are replaced by other random ones.
+    ones get named, targeting at least 7 successful names. Any the namer rejects
+    (name "") are replaced by other random ones.
     `stop_event` (optional) lets a GUI cancel the naming between and during batches.
     """
     target = random.randint(5, 20)
     if namer is None:
         n = min(target, len(instances))
         return random.sample(instances, n) if n else []
+    target = max(7, target)
     pool = [i for i in instances if i.name != ""]     # "" = already rejected
     random.shuffle(pool)
     chosen = []
