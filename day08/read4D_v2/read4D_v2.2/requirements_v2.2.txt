@@ -1,0 +1,5 @@
+numpy>=1.24
+h5py>=3.8
+hdf5plugin>=4.4
+psutil>=5.9
+PySide6-Essentials==6.8.3
